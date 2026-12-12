@@ -1,0 +1,39 @@
+// WMM 3D Ripple Recreation for BetaFX Custom OpenCL Kernel
+// kFloat0: Amplitude / Wave Strength (try 0.05)
+// kFloat1: Frequency / Ring Density (try 25.0)
+// kFloat2: Animation Speed (try 8.0)
+// kFloat3: Radius / Falloff (try 0.8)
+// kFloat4: Center X (default 0.5)
+// kFloat5: Center Y (default 0.5)
+// kFloat6: Aspect Ratio Correction (0 = off, 1 = on)
+
+float2 uv = (float2)(x / (float)p_Width, y / (float)p_Height);
+float2 center = (float2)(kFloat4, kFloat5);
+float2 delta = uv - center;
+
+// Optional aspect ratio correction so ripples stay circular
+if (kFloat6 > 0.5f) {
+    delta.x *= (float)p_Width / (float)p_Height;
+}
+
+float dist = length(delta);
+float radius = max(kFloat3, 0.0001f);
+
+if (dist < radius && dist > 0.00001f) {
+    // Smooth falloff toward the edge of the ripple radius
+    float falloff = 1.0f - (dist / radius);
+    float wave = sin(dist * kFloat1 - kTime * kFloat2) * kFloat0 * falloff;
+    
+    float2 dir = normalize(delta);
+    if (kFloat6 > 0.5f) {
+        dir.x /= (float)p_Width / (float)p_Height;
+    }
+    
+    uv += dir * wave;
+}
+
+// Clamp coordinates to avoid out-of-bounds artifacts
+uv = clamp(uv, 0.0f, 1.0f);
+
+kReadIndex = (float2)(uv.x * p_Width, uv.y * p_Height);
+kRead();
