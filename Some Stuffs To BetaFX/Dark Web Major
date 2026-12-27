@@ -1,0 +1,17 @@
+kReadIndex = (float2)(x, y);
+kRead();
+
+float3 rgb = kOutput.xyz;
+float luma = dot(rgb, (float3)(0.299f, 0.587f, 0.114f));
+
+// Saturation boost
+rgb = mix((float3)(luma), rgb, kFloat1);
+
+// Contrast & brightness S-curve
+rgb = (rgb - 0.5f) * kFloat0 + 0.5f + kFloat2;
+
+// Gamma / shadow crush
+rgb = clamp(rgb, 0.0f, 1.0f);
+rgb = pow(rgb, (float3)(kFloat3));
+
+kOutput = (float4)(rgb, kOutput.w);
