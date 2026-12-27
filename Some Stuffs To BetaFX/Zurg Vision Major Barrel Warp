@@ -1,0 +1,34 @@
+// Barrel Warp Effect
+// kFloat0: Distortion Strength (Recommended: 0.35 to 0.45)
+// kFloat1: Zoom / Scale (Recommended: 1.00)
+// kFloat2: Aspect Ratio Mode (0.0 = Square/Circular, 1.0 = Stretched to Frame)
+
+float2 uv = (float2)(x / (float)p_Width, y / (float)p_Height);
+float2 p = (uv - 0.5f) * 2.0f;
+
+// Optional aspect ratio correction
+float aspect = (float)p_Width / (float)p_Height;
+if (kFloat2 < 0.5f) {
+    p.x *= aspect;
+}
+
+float r2 = dot(p, p);
+float strength = kFloat0;
+float zoom = (kFloat1 == 0.0f) ? 1.0f : kFloat1;
+
+// Radial barrel distortion formula
+float2 warped = p * (1.0f + strength * r2) / zoom;
+
+if (kFloat2 < 0.5f) {
+    warped.x /= aspect;
+}
+
+float2 finalUV = warped * 0.5f + 0.5f;
+
+// Check bounds to create clean black borders outside the warped frame
+if (finalUV.x < 0.0f || finalUV.x > 1.0f || finalUV.y < 0.0f || finalUV.y > 1.0f) {
+    kOutput = (float4)(0.0f, 0.0f, 0.0f, 1.0f);
+} else {
+    kReadIndex = (float2)(finalUV.x * p_Width, finalUV.y * p_Height);
+    kRead();
+}
