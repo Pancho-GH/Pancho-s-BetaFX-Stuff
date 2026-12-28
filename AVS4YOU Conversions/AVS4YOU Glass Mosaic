@@ -1,0 +1,198 @@
+/* ==================================================================
+   Glass Mosaic (Multi-Shape + Scale X/Y + 16:9 Radius Lock)
+   BetaFX Custom OpenCL Kernel
+   Set the BetaFX sliders:
+     kFloat0 = Rotation         = -30   (degrees)
+     kFloat1 = Lens Size        = 0.09
+     kFloat2 = Zoom             = 0.20
+     kFloat3 = Iris Bulge       = 2.00
+     kFloat4 = Wrap             = 3      (0 Transparent, 1 Clamp, 2 Repeat, 3 Reflect)
+     kFloat5 = Shape            = 4      (0 Hexagon, 1 Square, 2 Triangle, 3 Brick, 4 Rectangle)
+     kFloat6 = Scale X          = 1.00   (1.0 = normal width; 0 treated as 1.0)
+     kFloat7 = Scale Y          = 1.00   (1.0 = normal height; 0 treated as 1.0)
+     kFloat8 = 16:9 Radius Lock = 1      (0 Off / Native Aspect, 1 On / Lock to 16:9)
+   ================================================================== */
+float ivRotation = kFloat0;
+float ivLensSize = kFloat1;
+float ivZoom = kFloat2;
+float ivIrisBulge = kFloat3;
+float ivWrap = kFloat4;
+float ivShape = kFloat5;
+float ivScaleX = kFloat6;
+float ivScaleY = kFloat7;
+float ivLock169 = kFloat8;
+
+/* the effect is off (normal image) while Lens Size or Zoom is 0 */
+int ivActive = (ivLensSize > 0.0f && ivZoom > 0.0f) ? 1 : 0;
+ivLensSize = fmax(ivLensSize, 0.001f);
+ivZoom = fmax(ivZoom, 0.001f);
+if (ivIrisBulge <= 0.0f) { ivIrisBulge = 1.0f; }
+
+/* treat 0.0 on Scale X/Y as 1.0 (default unstretched) */
+if (ivScaleX <= 0.0f) { ivScaleX = 1.0f; }
+if (ivScaleY <= 0.0f) { ivScaleY = 1.0f; }
+ivScaleX = fmax(ivScaleX, 0.01f);
+ivScaleY = fmax(ivScaleY, 0.01f);
+
+int ivWrapMode = (int)(ivWrap + 0.5f);
+int ivShapeMode = (int)(ivShape + 0.5f);
+int ivUseLock169 = (ivLock169 >= 0.5f) ? 1 : 0;
+
+float ivW = (float)p_Width;
+float ivH = (float)p_Height;
+float ivSafeH = fmax(ivH, 1.0f);
+
+/* 16:9 aspect ratio correction relative to current frame aspect */
+float ivTargetAspect = 16.0f / 9.0f;
+float ivFrameAspect = ivW / ivSafeH;
+float ivAspectFix = (ivUseLock169 == 1) ? (ivFrameAspect / ivTargetAspect) : 1.0f;
+
+/* position relative to the exact middle of the image */
+float2 ivCtr = (float2)(0.5f * ivW, 0.5f * ivH);
+float2 ivP = (float2)((float)x, (float)y) - ivCtr;
+
+/* normalize to 16:9 radius space before rotation so circles/hexagons stay true under rotation */
+ivP.x *= ivAspectFix;
+
+/* rotate the lens grid */
+float ivAng = ivRotation * 0.0174532925f;
+float ivCa = cos(ivAng);
+float ivSa = sin(ivAng);
+float2 ivPrRaw = (float2)(ivCa * ivP.x + ivSa * ivP.y, -ivSa * ivP.x + ivCa * ivP.y);
+
+/* apply inverse Scale X and Y to enter isotropic lens space */
+float2 ivScale = (float2)(ivScaleX, ivScaleY);
+float2 ivPr = ivPrRaw / ivScale;
+
+/* lens spacing matched to Ignite (reference width locked to 16:9 height when active) */
+float ivRefW = (ivUseLock169 == 1) ? (ivSafeH * ivTargetAspect) : ivW;
+float ivS = ivLensSize * ivRefW * 1.1143f;
+float ivHalfS = ivS * 0.5f;
+
+float2 ivGv = (float2)(0.0f, 0.0f);
+float2 ivCell = (float2)(0.0f, 0.0f);
+float ivEdgeDist = 0.0f;
+float ivInradius = ivHalfS;
+
+if (ivShapeMode == 1) {
+  /* --- SHAPE 1: SQUARE GRID --- */
+  float2 ivR = (float2)(ivS, ivS);
+  ivGv = ivPr - ivR * floor(ivPr / ivR) - (ivR * 0.5f);
+  ivCell = ivPr - ivGv;
+  float2 ivAg = fabs(ivGv);
+  ivEdgeDist = fmax(ivAg.x, ivAg.y) / ivHalfS;
+  ivInradius = ivHalfS;
+
+} else if (ivShapeMode == 2) {
+  /* --- SHAPE 2: EQUILATERAL TRIANGLE GRID --- */
+  float ivTriH = ivS * 0.8660254f;
+  float ivRow = floor(ivPr.y / ivTriH);
+  float ivLocalY = ivPr.y - ivRow * ivTriH;
+  float ivHalfW = ivHalfS;
+  float ivCol = floor(ivPr.x / ivHalfW);
+  float ivLocalX = ivPr.x - ivCol * ivHalfW;
+
+  /* Determine whether triangle points UP or DOWN */
+  int ivParity = ((int)(ivRow + ivCol)) & 1;
+  float ivSlope = ivLocalY / ivTriH;
+  float ivNormX = ivLocalX / ivHalfW;
+  int ivIsUp = (ivParity == 0) ? (ivNormX > ivSlope ? 1 : 0) : ((1.0f - ivNormX) > ivSlope ? 1 : 0);
+
+  /* Calculate triangle centroid */
+  float ivBaseCol = ivCol - ((ivParity != ivIsUp) ? 1.0f : 0.0f);
+  float ivCenterXTri = (ivBaseCol + 1.0f) * ivHalfW;
+  float ivCenterYTri = (ivRow + (ivIsUp ? 0.3333333f : 0.6666667f)) * ivTriH;
+
+  ivCell = (float2)(ivCenterXTri, ivCenterYTri);
+  ivGv = ivPr - ivCell;
+
+  /* Exact distance to triangle edges (normalized 0 at center, 1 at edge) */
+  float ivFlip = ivIsUp ? 1.0f : -1.0f;
+  ivInradius = ivTriH * 0.3333333f;
+  float ivD1 = -ivGv.y * ivFlip;
+  float ivD2 = (ivGv.x * 0.8660254f + ivGv.y * 0.5f * ivFlip);
+  float ivD3 = (-ivGv.x * 0.8660254f + ivGv.y * 0.5f * ivFlip);
+  ivEdgeDist = fmax(ivD1, fmax(ivD2, ivD3)) / ivInradius;
+
+} else if (ivShapeMode == 3) {
+  /* --- SHAPE 3: OFFSET BRICK GRID --- */
+  float ivRowH = ivS * 0.75f;
+  float ivRow = floor(ivPr.y / ivRowH);
+  float ivRowOffset = (fmod(fabs(ivRow), 2.0f) >= 1.0f) ? ivHalfS : 0.0f;
+  float ivShiftX = ivPr.x + ivRowOffset;
+  float ivCol = floor(ivShiftX / ivS);
+
+  ivCell = (float2)((ivCol + 0.5f) * ivS - ivRowOffset, (ivRow + 0.5f) * ivRowH);
+  ivGv = ivPr - ivCell;
+  float2 ivAg = fabs(ivGv);
+  ivEdgeDist = fmax(ivAg.x / ivHalfS, ivAg.y / (ivRowH * 0.5f));
+  ivInradius = ivRowH * 0.5f;
+
+} else if (ivShapeMode >= 4) {
+  /* --- SHAPE 4: RECTANGLE GRID (2:1 WIDESCREEN TILES) --- */
+  float2 ivR = (float2)(ivS * 1.5f, ivS * 0.75f);
+  float2 ivHalfR = ivR * 0.5f;
+  ivGv = ivPr - ivR * floor(ivPr / ivR) - ivHalfR;
+  ivCell = ivPr - ivGv;
+  float2 ivAg = fabs(ivGv);
+  ivEdgeDist = fmax(ivAg.x / ivHalfR.x, ivAg.y / ivHalfR.y);
+  ivInradius = ivHalfR.y;
+
+} else {
+  /* --- SHAPE 0: HEXAGONAL GRID (DEFAULT) --- */
+  float2 ivR = (float2)(ivS, ivS * 1.7320508f);
+  float2 ivHalf = ivR * 0.5f;
+  float2 ivA = ivPr - ivR * floor(ivPr / ivR) - ivHalf;
+  float2 ivQ = ivPr - ivHalf;
+  float2 ivB = ivQ - ivR * floor(ivQ / ivR) - ivHalf;
+  ivGv = (dot(ivA, ivA) < dot(ivB, ivB)) ? ivA : ivB;
+  ivCell = ivPr - ivGv;
+
+  float2 ivAg = fabs(ivGv);
+  ivEdgeDist = fmax(ivAg.x, ivAg.x * 0.5f + ivAg.y * 0.8660254f) / ivHalfS;
+  ivInradius = ivHalfS;
+}
+
+/* iris bulge inside each lens: round near center, polygon-shaped at edge */
+float ivRc = length(ivGv) / ivInradius;
+float ivWt = clamp(ivEdgeDist * ivEdgeDist, 0.0f, 1.0f);
+float ivRad = ivRc * (1.0f - ivWt) + ivEdgeDist * ivWt;
+
+/* iris bulge: centre magnified by Iris Bulge, edge unchanged */
+float ivRr = fmin(ivRad, 1.0f);
+float ivBulge = 0.0f;
+if (ivRad > 0.0f) {
+  ivBulge = (ivRr / (1.0f + (ivIrisBulge - 1.0f) * (1.0f - ivRr * ivRr))) / ivRad;
+}
+float2 ivSrcScaled = ivCell + (ivGv * ivBulge) / ivZoom;
+
+/* restore Scale X and Y before rotating back to image space */
+float2 ivSrc = ivSrcScaled * ivScale;
+
+/* rotate back and restore native pixel aspect ratio */
+float2 ivSp = (float2)(ivCa * ivSrc.x - ivSa * ivSrc.y, ivSa * ivSrc.x + ivCa * ivSrc.y);
+ivSp.x /= ivAspectFix;
+ivSp += ivCtr;
+
+/* seamless wrap */
+float ivAlpha = 1.0f;
+if (ivWrapMode == 2) {
+  ivSp.x = ivSp.x - ivW * floor(ivSp.x / ivW);
+  ivSp.y = ivSp.y - ivH * floor(ivSp.y / ivH);
+} else if (ivWrapMode >= 3) {
+  float ivMaxX = fmax(ivW - 1.0f, 1.0f);
+  float ivMaxY = fmax(ivH - 1.0f, 1.0f);
+  float ivMx = ivSp.x - 2.0f * ivMaxX * floor(ivSp.x / (2.0f * ivMaxX));
+  float ivMy = ivSp.y - 2.0f * ivMaxY * floor(ivSp.y / (2.0f * ivMaxY));
+  ivSp.x = (ivMx <= ivMaxX) ? ivMx : (2.0f * ivMaxX - ivMx);
+  ivSp.y = (ivMy <= ivMaxY) ? ivMy : (2.0f * ivMaxY - ivMy);
+} else if (ivWrapMode <= 0) {
+  if (ivSp.x < 0.0f || ivSp.y < 0.0f || ivSp.x > ivW - 1.0f || ivSp.y > ivH - 1.0f) { ivAlpha = 0.0f; }
+}
+ivSp.x = clamp(ivSp.x, 0.0f, ivW - 1.0f);
+ivSp.y = clamp(ivSp.y, 0.0f, ivH - 1.0f);
+
+if (ivActive == 0) { ivSp = (float2)((float)x, (float)y); ivAlpha = 1.0f; }
+kReadIndex = ivSp;
+kRead();
+kOutput.w = kOutput.w * ivAlpha;
