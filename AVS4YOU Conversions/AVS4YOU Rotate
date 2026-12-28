@@ -1,21 +1,28 @@
 float2 center = (float2)(p_Width * 0.5f, p_Height * 0.5f);
 float2 pos = (float2)(x, y) - center;
 
-// Convert degrees from kFloat0 to radians (clockwise rotation like AVS)
+// Convert degrees from kFloat0 to radians
 float rad = radians(kFloat0);
 float s = sin(rad);
 float c = cos(rad);
 
-// Inverse rotation matrix to sample from the source image
+// Calculate dynamic auto-zoom factor to eliminate black edges at any angle
+float absS = fabs(s);
+float absC = fabs(c);
+float scaleX = (p_Width * absC + p_Height * absS) / p_Width;
+float scaleY = (p_Width * absS + p_Height * absC) / p_Height;
+float autoScale = fmax(scaleX, scaleY);
+
+// Apply inverse zoom and rotation
+pos /= autoScale;
+
 float2 rotPos = (float2)(
     pos.x * c + pos.y * s,
     -pos.x * s + pos.y * c
 ) + center;
 
-// Fill out-of-bounds areas with solid black, matching AVS behavior
-if (rotPos.x < 0.0f || rotPos.x >= p_Width || rotPos.y < 0.0f || rotPos.y >= p_Height) {
-    kOutput = (float4)(0.0f, 0.0f, 0.0f, 1.0f);
-} else {
-    kReadIndex = rotPos;
-    kRead();
-}
+// Clamp coordinates to exact edge pixels to prevent any 1px subpixel border artifact
+rotPos = clamp(rotPos, (float2)(0.0f, 0.0f), (float2)(p_Width - 1.0f, p_Height - 1.0f));
+
+kReadIndex = rotPos;
+kRead();
