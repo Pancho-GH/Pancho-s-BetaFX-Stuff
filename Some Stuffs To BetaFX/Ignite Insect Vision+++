@@ -1,16 +1,18 @@
 /* ==================================================================
-   Insect Vision (Multi-Shape + Scale X/Y) - BetaFX Custom OpenCL Kernel
+   Insect Vision (Multi-Shape + Scale X/Y + 16:9 Radius Lock)
+   BetaFX Custom OpenCL Kernel
    Set the BetaFX sliders:
-     kFloat0 = Center X   = 0.00   (-0.5 = left/bottom, 0.5 = right/top)
-     kFloat1 = Center Y   = 0.00
-     kFloat2 = Rotation   = 0.00   (degrees)
-     kFloat3 = Lens Size  = 0.07
-     kFloat4 = Zoom       = 0.20
-     kFloat5 = Iris Bulge = 1.50
-     kFloat6 = Wrap       = 3      (0 Transparent, 1 Clamp, 2 Repeat, 3 Reflect)
-     kFloat7 = Shape      = 0      (0 Hexagon, 1 Square, 2 Triangle, 3 Brick)
-     kFloat8 = Scale X    = 1.00   (1.0 = normal width; 0 treated as 1.0)
-     kFloat9 = Scale Y    = 1.00   (1.0 = normal height; 0 treated as 1.0)
+     kFloat0  = Center X         = 0.00   (-0.5 = left/bottom, 0.5 = right/top)
+     kFloat1  = Center Y         = 0.00
+     kFloat2  = Rotation         = 0.00   (degrees)
+     kFloat3  = Lens Size        = 0.07
+     kFloat4  = Zoom             = 0.20
+     kFloat5  = Iris Bulge       = 1.50
+     kFloat6  = Wrap             = 3      (0 Transparent, 1 Clamp, 2 Repeat, 3 Reflect)
+     kFloat7  = Shape            = 0      (0 Hexagon, 1 Square, 2 Triangle, 3 Brick)
+     kFloat8  = Scale X          = 1.00   (1.0 = normal width; 0 treated as 1.0)
+     kFloat9  = Scale Y          = 1.00   (1.0 = normal height; 0 treated as 1.0)
+     kFloat10 = 16:9 Radius Lock = 1      (0 Off / Native Aspect, 1 On / Lock to 16:9)
    ================================================================== */
 float ivCenterX = kFloat0;
 float ivCenterY = kFloat1;
@@ -22,6 +24,7 @@ float ivWrap = kFloat6;
 float ivShape = kFloat7;
 float ivScaleX = kFloat8;
 float ivScaleY = kFloat9;
+float ivLock169 = kFloat10;
 
 /* the effect is off (normal image) while Lens Size or Zoom is 0 */
 int ivActive = (ivLensSize > 0.0f && ivZoom > 0.0f) ? 1 : 0;
@@ -29,7 +32,7 @@ ivLensSize = fmax(ivLensSize, 0.001f);
 ivZoom = fmax(ivZoom, 0.001f);
 if (ivIrisBulge <= 0.0f) { ivIrisBulge = 1.0f; }
 
-/* treat 0.0 on Scale X/Y as 1.0 (default unstretched) so unconfigured sliders stay normal */
+/* treat 0.0 on Scale X/Y as 1.0 (default unstretched) */
 if (ivScaleX <= 0.0f) { ivScaleX = 1.0f; }
 if (ivScaleY <= 0.0f) { ivScaleY = 1.0f; }
 ivScaleX = fmax(ivScaleX, 0.01f);
@@ -37,13 +40,23 @@ ivScaleY = fmax(ivScaleY, 0.01f);
 
 int ivWrapMode = (int)(ivWrap + 0.5f);
 int ivShapeMode = (int)(ivShape + 0.5f);
+int ivUseLock169 = (ivLock169 >= 0.5f) ? 1 : 0;
 
 float ivW = (float)p_Width;
 float ivH = (float)p_Height;
+float ivSafeH = fmax(ivH, 1.0f);
+
+/* 16:9 aspect ratio correction relative to current frame aspect */
+float ivTargetAspect = 16.0f / 9.0f;
+float ivFrameAspect = ivW / ivSafeH;
+float ivAspectFix = (ivUseLock169 == 1) ? (ivFrameAspect / ivTargetAspect) : 1.0f;
 
 /* position relative to Center, in pixels (0 = middle of the image) */
 float2 ivCtr = (float2)((0.5f + ivCenterX) * ivW, (0.5f + ivCenterY) * ivH);
 float2 ivP = (float2)((float)x, (float)y) - ivCtr;
+
+/* normalize to 16:9 radius space before rotation so circles/hexagons stay true under rotation */
+ivP.x *= ivAspectFix;
 
 /* rotate the lens grid */
 float ivAng = ivRotation * 0.0174532925f;
@@ -55,8 +68,9 @@ float2 ivPrRaw = (float2)(ivCa * ivP.x + ivSa * ivP.y, -ivSa * ivP.x + ivCa * iv
 float2 ivScale = (float2)(ivScaleX, ivScaleY);
 float2 ivPr = ivPrRaw / ivScale;
 
-/* lens spacing matched to Ignite */
-float ivS = ivLensSize * ivW * 1.1143f;
+/* lens spacing matched to Ignite (reference width locked to 16:9 height when active) */
+float ivRefW = (ivUseLock169 == 1) ? (ivSafeH * ivTargetAspect) : ivW;
+float ivS = ivLensSize * ivRefW * 1.1143f;
 float ivHalfS = ivS * 0.5f;
 
 float2 ivGv = (float2)(0.0f, 0.0f);
@@ -147,8 +161,10 @@ float2 ivSrcScaled = ivCell + (ivGv * ivBulge) / ivZoom;
 /* restore Scale X and Y before rotating back to image space */
 float2 ivSrc = ivSrcScaled * ivScale;
 
-/* rotate back to image space */
-float2 ivSp = (float2)(ivCa * ivSrc.x - ivSa * ivSrc.y, ivSa * ivSrc.x + ivCa * ivSrc.y) + ivCtr;
+/* rotate back and restore native pixel aspect ratio */
+float2 ivSp = (float2)(ivCa * ivSrc.x - ivSa * ivSrc.y, ivSa * ivSrc.x + ivCa * ivSrc.y);
+ivSp.x /= ivAspectFix;
+ivSp += ivCtr;
 
 /* seamless wrap */
 float ivAlpha = 1.0f;
