@@ -6,23 +6,26 @@ float rad = radians(kFloat0);
 float s = sin(rad);
 float c = cos(rad);
 
-// Calculate dynamic auto-zoom factor to eliminate black edges at any angle
+// Calculate bounding box of the rotated frame and shrink to fit inside canvas
 float absS = fabs(s);
 float absC = fabs(c);
-float scaleX = (p_Width * absC + p_Height * absS) / p_Width;
-float scaleY = (p_Width * absS + p_Height * absC) / p_Height;
-float autoScale = fmax(scaleX, scaleY);
+float boundW = p_Width * absC + p_Height * absS;
+float boundH = p_Width * absS + p_Height * absC;
 
-// Apply inverse zoom and rotation
-pos /= autoScale;
+float fitScale = fmin(p_Width / boundW, p_Height / boundH);
+
+// Apply inverse shrink-to-fit scale and rotation
+pos /= fitScale;
 
 float2 rotPos = (float2)(
     pos.x * c + pos.y * s,
     -pos.x * s + pos.y * c
 ) + center;
 
-// Clamp coordinates to exact edge pixels to prevent any 1px subpixel border artifact
-rotPos = clamp(rotPos, (float2)(0.0f, 0.0f), (float2)(p_Width - 1.0f, p_Height - 1.0f));
-
-kReadIndex = rotPos;
-kRead();
+// Fill empty border areas outside the shrunk video with solid black
+if (rotPos.x < 0.0f || rotPos.x >= p_Width || rotPos.y < 0.0f || rotPos.y >= p_Height) {
+    kOutput = (float4)(0.0f, 0.0f, 0.0f, 1.0f);
+} else {
+    kReadIndex = rotPos;
+    kRead();
+}
