@@ -1,0 +1,21 @@
+float2 center = (float2)(p_Width * 0.5f, p_Height * 0.5f);
+float2 pos = (float2)(x, y) - center;
+
+// Convert degrees from kFloat0 to radians (clockwise rotation like AVS)
+float rad = radians(kFloat0);
+float s = sin(rad);
+float c = cos(rad);
+
+// Inverse rotation matrix to sample from the source image
+float2 rotPos = (float2)(
+    pos.x * c + pos.y * s,
+    -pos.x * s + pos.y * c
+) + center;
+
+// Fill out-of-bounds areas with solid black, matching AVS behavior
+if (rotPos.x < 0.0f || rotPos.x >= p_Width || rotPos.y < 0.0f || rotPos.y >= p_Height) {
+    kOutput = (float4)(0.0f, 0.0f, 0.0f, 1.0f);
+} else {
+    kReadIndex = rotPos;
+    kRead();
+}
