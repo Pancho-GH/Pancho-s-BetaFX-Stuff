@@ -1,0 +1,86 @@
+// Broken Plotagon Camera - BetaFX Custom OpenCL Kernel
+// Combines animated pixelation/glitching with blown-out bloom
+
+// Helper for pseudo-random numbers based on coordinates and time
+float hash12(float2 p) {
+    float3 p3  = fract((float3)(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+__kernel void main(
+    __read_only image2d_t src,
+    __write_only image2d_t dst,
+    int width,
+    int height,
+    float time // Note: Rename this to match your BetaFX time variable (e.g., iTime, frame)
+) {
+    int2 pos = (int2)(get_global_id(0), get_global_id(1));
+    if (pos.x >= width || pos.y >= height) return;
+
+    sampler_t smp = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_LINEAR;
+    float2 uv = (float2)(pos.x, pos.y);
+
+    // --- 1. ANIMATED PIXELATION & GLITCH ---
+    // Quantize time so the broken camera stutters at ~12 FPS
+    float stutterTime = floor(time * 12.0f);
+    float randVal = hash12((float2)(stutterTime, 1.0f));
+    
+    // Base pixel size pulses and spikes randomly
+    float pixelSize = 6.0f + (sin(time * 4.0f) * 2.0f);
+    if (randVal > 0.75f) {
+        pixelSize += floor(randVal * 24.0f); // Heavy pixelation spike
+    }
+
+    // Horizontal scanline tearing (broken sensor sync)
+    float rowNoise = hash12((float2)(floor(uv.y / (pixelSize * 2.0f)), stutterTime));
+    float tearOffset = 0.0f;
+    if (rowNoise > 0.88f) {
+        tearOffset = (rowNoise - 0.88f) * 250.0f * (hash12((float2)(stutterTime, 2.0f)) - 0.5f);
+    }
+
+    // Snap coordinates to the pixel grid
+    float2 pixelCoord = floor((uv + (float2)(tearOffset, 0.0f)) / pixelSize) * pixelSize + (pixelSize * 0.5f);
+
+    // Subtle RGB sensor split on glitch frames
+    float shift = (randVal > 0.8f) ? 6.0f : 1.5f;
+    float r = read_imagef(src, smp, pixelCoord + (float2)(shift, 0.0f)).x;
+    float g = read_imagef(src, smp, pixelCoord).y;
+    float b = read_imagef(src, smp, pixelCoord - (float2)(shift, 0.0f)).z;
+    float a = read_imagef(src, smp, pixelCoord).w;
+    
+    float4 baseColor = (float4)(r, g, b, a);
+
+    // --- 2. BLOWN-OUT BLOOM EFFECT ---
+    float4 bloomSum = (float4)(0.0f);
+    float bloomRadius = 14.0f;
+    float threshold = 0.65f; // Brightness threshold for bloom
+    int samples = 0;
+
+    // 5x5 Box/Radial sample around the pixelated coordinate
+    for (int x = -2; x <= 2; x++) {
+        for (int y = -2; y <= 2; y++) {
+            float2 sampleOffset = (float2)(x, y) * (bloomRadius * 0.5f);
+            float4 sCol = read_imagef(src, smp, pixelCoord + sampleOffset);
+            
+            // Calculate luminance
+            float luma = dot(sCol.xyz, (float3)(0.299f, 0.587f, 0.114f));
+            if (luma > threshold) {
+                bloomSum += (sCol - threshold);
+            }
+            samples++;
+        }
+    }
+
+    bloomSum /= (float)samples;
+
+    // --- 3. COMBINE & FLICKER ---
+    // Add a slight exposure flicker typical of a dying camera sensor
+    float exposureFlicker = 1.0f + (hash12((float2)(stutterTime, 9.0f)) * 0.25f);
+    float bloomIntensity = 2.8f;
+
+    float4 finalColor = (baseColor * exposureFlicker) + (bloomSum * bloomIntensity);
+    finalColor.w = a; // Preserve original alpha
+
+    write_imagef(dst, pos, clamp(finalColor, 0.0f, 1.0f));
+}
